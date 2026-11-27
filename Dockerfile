@@ -17,8 +17,8 @@ FROM python:3.12-slim
 WORKDIR /app
 
 # 핵심 의존성 + Playwright chromium (HIRA/KEB/대부분 스크레이퍼). 이 단계 실패는 배포 중단.
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt \
+COPY requirements.txt constraints.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -c constraints.txt \
     && playwright install chromium --with-deps \
     && rm -rf /root/.cache/pip
 
