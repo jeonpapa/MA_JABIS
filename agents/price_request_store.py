@@ -277,7 +277,7 @@ class PriceRequestStore:
             r = c.execute("SELECT * FROM price_requests WHERE id=?", (rid,)).fetchone()
             if not r:
                 raise KeyError(rid)
-            if r["status"] in ("completed", "partial_completed", "blocked"):
+            if r["status"] in ("completed", "partial_completed", "blocked", "cancelled"):
                 raise Conflict("request is terminal")
             if r["lease_until"] and r["lease_until"] > ts:
                 raise Conflict("request already leased")
@@ -293,6 +293,24 @@ class PriceRequestStore:
             self.event(c, rid, actor, "claimed")
             out = self._detail(c, rid)
             return {"request": out, "lease_token": token, "lease_until": until}
+
+    def cancel(self, rid, actor, reason):
+        """관리자 취소(2026-11-25) — 아직 아무도 잡지 않은 queued 요청만. 대기열·worker claim 에서 빠지고 결과 메일도 없다.
+        사유는 이벤트로 남긴다. 처리 중(lease)·완료된 요청은 취소하지 않는다."""
+        reason = (reason or "").strip()
+        if not reason:
+            raise ValueError("reason required")
+        ts = now()
+        with self.connect() as c:
+            c.execute("BEGIN IMMEDIATE")
+            r = c.execute("SELECT * FROM price_requests WHERE id=?", (rid,)).fetchone()
+            if not r:
+                raise KeyError(rid)
+            if r["status"] != "queued" or (r["lease_until"] and r["lease_until"] > ts):
+                raise Conflict(f"only an unclaimed queued request can be cancelled (status={r['status']})")
+            c.execute("UPDATE price_requests SET status='cancelled', notification_status='not_required', updated_at=? WHERE id=?", (ts, rid))
+            self.event(c, rid, actor, "cancelled", reason[:500])
+            return self._detail(c, rid)
 
     def owned(self, c, rid, actor, token):
         r = c.execute("SELECT * FROM price_requests WHERE id=?", (rid,)).fetchone()
