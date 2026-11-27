@@ -107,6 +107,13 @@ def build_price_request_blueprint(db_path, foreign_agent):
     def listing():
         return jsonify(requests=store.list(actor=None if request.user["role"] == "admin" else actor(), scope=request.args.get("scope"), query=request.args.get("q")))
 
+    @bp.post("/api/admin/price-requests/<rid>/cancel")
+    @require_auth(role="admin")
+    @guarded
+    def cancel(rid):
+        b = request.get_json(silent=True) or {}
+        return jsonify(request=store.cancel(rid, actor(), b.get("reason")))
+
     @bp.get("/api/price-requests/<rid>")
     @require_auth()
     @guarded

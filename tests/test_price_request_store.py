@@ -18,6 +18,34 @@ def observed():
                 observed_at="2026-01-01T00:00:00+00:00", effective_date="2026-01-01", form_type="injection")
 
 
+class CancelTests(unittest.TestCase):
+    """2026-11-25 관리자 취소 — 중복 요청을 대기열에서 뺀다."""
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = PriceRequestStore(Path(self.tmp.name) / "c.db")
+        self.rid = self.store.create("Keytruda", "oecd", ["AU"], "r@example.org", "u@example.org")["id"]
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_cancel_queued_removes_from_queue_and_blocks_claim(self):
+        with self.assertRaises(ValueError):
+            self.store.cancel(self.rid, "admin@x", "")
+        r = self.store.cancel(self.rid, "admin@x", "중복 요청")
+        self.assertEqual(r["status"], "cancelled")
+        self.assertEqual(r["notification_status"], "not_required")
+        self.assertEqual(self.store.list(queue=True), [])
+        with self.assertRaises(Conflict):
+            self.store.claim(self.rid, "agent@x")
+        with self.assertRaises(Conflict):
+            self.store.cancel(self.rid, "admin@x", "again")
+
+    def test_cannot_cancel_claimed(self):
+        self.store.claim(self.rid, "agent@x")
+        with self.assertRaises(Conflict):
+            self.store.cancel(self.rid, "admin@x", "중복")
+
+
 class QueueTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
