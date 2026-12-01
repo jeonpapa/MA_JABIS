@@ -44,6 +44,9 @@ def _load_mi_rules() -> str:
 
 MI_RULES_TEXT = _load_mi_rules()
 
+# 위원회 심의 단계 표현 — 급여 '시행' 이 아니라 등재 절차 단계(rules §2-A)
+_COMMITTEE_TERMS = re.compile(r"암질심|암질환심의|약평위|약제급여평가|첫\s*관문|급여기준\s*설정|급여\s*적정성|심의\s*통과|위원회\s*통과")
+
 
 def window_bounds(change_date: str, months: int = 6):
     """change_date 기준 ±months 윈도우의 (from_dt, to_dt, from_str, to_str) 반환."""
@@ -182,6 +185,32 @@ def enforce_rules(result: dict, change_date: str, delta_pct: float | None = None
         enforcement_log.append(f"published_at 미확인 {marked_date_unknown}건 — date_unknown 마킹 후 보존")
     if dropped_out_of_window:
         enforcement_log.append(f"윈도우 외 references {dropped_out_of_window}건 제거")
+
+    # (b2) 인과 순서 게이트(rules §2-A, 2026-12-01 개선요청 #7) — 적응증 확대로 분류했는데 근거가 변동일 이후의
+    # 위원회 심의(암질심·약평위 통과/첫 관문/급여기준 설정) 보도뿐이면 그 ref 는 원인 근거가 아니다 → 제거.
+    if mech == "indication_expansion":
+        try:
+            cd = datetime.strptime(change_date, "%Y.%m.%d")
+        except Exception:
+            cd = None
+        if cd:
+            post, keep2 = 0, []
+            for r in result.get("references") or []:
+                text = f"{r.get('title') or ''} {r.get('source_note') or ''}"
+                pub = (r.get("published_at") or "")[:10].replace("-", ".")
+                try:
+                    pd2 = datetime.strptime(pub, "%Y.%m.%d")
+                except Exception:
+                    pd2 = None
+                if pd2 and pd2 > cd and _COMMITTEE_TERMS.search(text):
+                    post += 1
+                    continue
+                keep2.append(r)
+            if post:
+                result["references"] = keep2
+                enforcement_log.append(f"변동일 이후 위원회 심의 근거 {post}건 제거(원인 불가)")
+                if not keep2:
+                    result["mechanism"], result["mechanism_label"] = "unknown", "미분류"
 
     # (c) reason 본문의 연도 게이트
     # 윈도우 경계 연도 뿐 아니라 사이 연도 전부 허용 (예: 2022.09~2024.09 → {2022, 2023, 2024})
