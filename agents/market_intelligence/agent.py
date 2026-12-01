@@ -379,8 +379,14 @@ class MarketIntelligenceAgent:
         base = self._brand_base(drug_ko)
         if len(base) < 2:
             return None
-        wf, wt, _, _ = window_bounds(change_date, months=6)
-        if not wf:
+        # 2026-12-01(개선요청 #7, rules §2-A): 원인 사건은 변동일 이전이어야 한다 — 창 = [변동일-12개월, 변동일].
+        # (이전: ±6개월이라 변동일 이후 통과도 '원인' 으로 붙었다.)
+        wf, _, _, _ = window_bounds(change_date, months=12)
+        try:
+            wt = datetime.strptime(change_date, "%Y.%m.%d")
+        except Exception:
+            wt = None
+        if not wf or not wt:
             return None
         try:
             with sqlite3.connect(str(self._db_path)) as conn:
@@ -428,7 +434,7 @@ class MarketIntelligenceAgent:
         media = "약평위 (HIRA 공식)" if hira_official else "약평위 (매체 보도)"
         weight, tier = (3.0, "A") if hira_official else (2.0, "B")
         ref = {
-            "url": "", "title": f"약평위 {cycle_txt}적응증 확대 급여 통과: {ev.get('indication') or ''}".strip(),
+            "url": "", "title": f"약평위 {cycle_txt}적응증 확대 통과(급여 적정성 인정): {ev.get('indication') or ''}".strip(),
             "media": media, "weight": weight, "tier": tier,
             "published_at": pub, "source_note": ev_url or "HIRA 약제급여평가위원회",
         }
@@ -439,7 +445,7 @@ class MarketIntelligenceAgent:
 
         verify_txt = "HIRA 공식" if hira_official else "매체 보도(HIRA 본문 미verified)"
         note = (f"[약평위 교차검증] {ev['brand']} {cycle_txt}약평위 적응증 확대 통과"
-                f"({ev['pass_date']}, {verify_txt}) — 변동일 ±6개월 윈도우 내")
+                f"({ev['pass_date']}, {verify_txt}) — 변동일 이전 12개월 내")
         mech = (result.get("mechanism") or "unknown").lower()
         if mech in ("unknown", "", "indication_expansion"):
             result["mechanism"] = "indication_expansion"
@@ -447,8 +453,8 @@ class MarketIntelligenceAgent:
             # HIRA 공식 통과 → high, 매체 보도 → medium (날조 방지)
             result["confidence"] = "high" if hira_official else "medium"
             existing = (result.get("reason") or "").strip()
-            anchor = (f"약평위 {cycle_txt}적응증 확대 급여 통과({ev['pass_date']}) 가 변동 시점 ±6개월 내 "
-                      f"확인됨 — 적응증 확대에 따른 약가 조정으로 판단.")
+            anchor = (f"변동일 이전 약평위 {cycle_txt}적응증 확대 통과(급여 적정성 인정, {ev['pass_date']})가 "
+                      f"확인됨 — 이후 사용범위 확대 협상에 따른 약가 조정으로 판단.")
             result["reason"] = anchor + ("\n\n" + existing if existing else "")
         else:
             note += " (기전은 기존 분류 유지 — 근거만 보강)"
