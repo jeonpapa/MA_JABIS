@@ -334,5 +334,148 @@ class SeedKeytrudaComboTest(unittest.TestCase):
             self.assertGreater(len(ings), 1 if ref != 120 else 3, f"ref {ref}: {ings}")
 
 
+# ── 2026-12-10 전체 레지멘 점검 회귀: 투여 횟수·주기 일관성, 중앙값 가격 선택 ──────────────
+
+def _parse_admin_count(dose_days):
+    """투여일 표기 → 1주기 투여 횟수. 'D1-14 BID'=28, 'D1,8,15'=3, 'D1-5,8-12 BID'=20. 해석 불가면 None."""
+    import re
+    t = str(dose_days or "").strip()
+    if not t or re.search(r"매일|daily|연일|weekly|분할|주기내|1회", t, re.I) or not re.match(r"D\d", t):
+        return None
+    mult = 2 if re.search(r"BID|q12h", t, re.I) else 3 if re.search(r"TID", t, re.I) else 1
+    body = re.sub(r"\s*(BID|TID|QD|q12h)\s*", "", t, flags=re.I)
+    n = 0
+    for part in re.split(r"[,，]", body):
+        part = part.strip()
+        m = re.fullmatch(r"D?(\d+)\s*[-–~]\s*(\d+)", part)
+        if m:
+            n += int(m.group(2)) - int(m.group(1)) + 1
+            continue
+        if re.fullmatch(r"D?\d+", part):
+            n += 1
+    return n * mult if n else None
+
+
+# 의도적으로 투여일≠회수인 행: 5-FU 46시간 지속주입(2400mg/m² 총량, D1-2 는 펌프 기간)
+_PER_CYCLE_OK = {(13, "Fluorouracil(CI)"), (21, "Fluorouracil(CI)"), (31, "Fluorouracil(CI)"), (32, "Fluorouracil(CI)"),
+                 (33, "Fluorouracil(CI)"), (104, "Fluorouracil(CI)"), (129, "Fluorouracil(CI)"), (138, "Fluorouracil(CI)")}
+
+
+class SeedAdminCountConsistencyTest(unittest.TestCase):
+    def test_per_cycle_matches_dose_days(self):
+        import json
+        seed = json.loads((ROOT / "seed" / "onco_regimen" / "onco_regimens.json").read_text())
+        bad = []
+        for r in seed["regimens"]:
+            for d in r["drugs"]:
+                exp = _parse_admin_count(d.get("dose_days"))
+                if exp is None or (r["ref"], d["ingredient"]) in _PER_CYCLE_OK or (d.get("cycle_days") or 1) <= 1:
+                    continue
+                if abs(float(d.get("per_cycle") or 1) - exp) > 0.01:
+                    bad.append(f"[{r['ref']}] {r['regimen_name']} {d['ingredient']} {d['dose_days']} per_cycle={d['per_cycle']} 기대={exp}")
+        self.assertEqual(bad, [])
+
+    def test_no_single_dose_course_with_daily_cycle(self):
+        import json
+        seed = json.loads((ROOT / "seed" / "onco_regimen" / "onco_regimens.json").read_text())
+        by = {r["ref"]: r for r in seed["regimens"]}
+        for ref, ing in ((126, "Tremelimumab"), (86, "Cytarabine"), (86, "Daunorubicin")):
+            d = next(x for x in by[ref]["drugs"] if x["ingredient"] == ing)
+            self.assertGreaterEqual(d["cycle_days"], 21, f"{ref} {ing}: 1회성 투여가 일 단위 주기면 월·연 비용이 부풀려진다")
+
+
+class MedianPriceSelectionTest(unittest.TestCase):
+    def test_pick_median_product_not_most_expensive(self):
+        opts = [{"price_per_mg": v, "label": f"제품{n}주_(1mg)"} for n, v in zip("가나다라마", (500.0, 100.0, 110.0, 120.0, 130.0))]
+        pick = rx.pick_median_price(opts)
+        self.assertEqual(pick["label"], "제품라주_(1mg)")
+        self.assertEqual((pick["n_candidates"], pick["ppm_min"], pick["ppm_max"]), (5, 100.0, 500.0))
+
+    def test_same_product_strengths_collapse_to_lowest_per_mg(self):
+        """페마자이레 4.5/9/13.5mg 는 모두 같은 정당 가격 → mg당 최저(13.5mg) 하나만 대표 (중앙값에 작은 규격이 섞이면 과대)."""
+        opts = [{"price_per_mg": 698000 / 4.5, "label": "페마자이레정4.5밀리그램(페미가티닙)_(4.5mg/1정)"},
+                {"price_per_mg": 698000 / 9, "label": "페마자이레정9밀리그램(페미가티닙)_(9mg/1정)"},
+                {"price_per_mg": 698000 / 13.5, "label": "페마자이레정13.5밀리그램(페미가티닙)_(13.5mg/1정)"}]
+        pick = rx.pick_median_price(opts)
+        self.assertAlmostEqual(pick["price_per_mg"], 698000 / 13.5)
+        self.assertEqual(pick["n_candidates"], 1)
+        self.assertEqual(rx.product_family("옥사플라주5밀리그램/밀리리터(옥살리플라틴)_(0.1g/20mL)"), "옥사플라주")
+
+    def test_even_count_takes_lower_median_and_empty(self):
+        self.assertEqual(rx.pick_median_price([{"price_per_mg": 1.0, "label": "가정"}, {"price_per_mg": 3.0, "label": "나정"}])["price_per_mg"], 1.0)
+        self.assertIsNone(rx.pick_median_price([]))
+        self.assertIsNone(rx.pick_median_price([{"price_per_mg": 0}, {"price_per_mg": None}]))
+
+    def test_top_tier_excludes_combination_and_other_forms(self):
+        cands = [{"ingredient": "paclitaxel   0.1g", "product_name_kr": "a주"},
+                 {"ingredient": "paclitaxel(albumin-bound)   0.1g", "product_name_kr": "b주"},
+                 {"ingredient": "paclitaxel, x   0.1g", "product_name_kr": "c주"}]
+        ranked = rx.rank_domestic_candidates(cands, "paclitaxel", "IV")
+        self.assertEqual([c["product_name_kr"] for c in rx.top_tier_candidates(ranked, "paclitaxel", "IV")], ["a주"])
+
+
+class WapFilterTest(unittest.TestCase):
+    """2026-12-10: 제품이 여러 개인 성분은 심평원 가중평균가(WAP)를 쓴다. q= 검색은 부분일치라 같은 성분·단일제·경로만 남긴다."""
+
+    @staticmethod
+    def _r(code, name, price=1000):
+        return {"main_ingredient_code": code, "ingredient_name": name, "weighted_avg_price": price}
+
+    def test_albumin_bound_and_combo_excluded(self):
+        rs = [self._r("207801BIJ", "paclitaxel 30mg"), self._r("207836BIJ", "paclitaxel(albumin-bound)   0.1g"),
+              self._r("999999BIJ", "paclitaxel + x 10mg")]
+        self.assertEqual([x["main_ingredient_code"] for x in rx.filter_wap_results(rs, "paclitaxel", "IV")], ["207801BIJ"])
+        self.assertEqual([x["main_ingredient_code"] for x in rx.filter_wap_results(rs, "paclitaxel(albumin-bound)", "IV")], ["207836BIJ"])
+
+    def test_route_and_form_filter(self):
+        rs = [self._r("484301BIJ", "azacitidine   0.1g"), self._r("484303ATB", "azacitidine   0.3g"),
+              self._r("244001COS", "trifluridine 10mg")]
+        self.assertEqual([x["main_ingredient_code"] for x in rx.filter_wap_results(rs, "azacitidine", "SC")], ["484301BIJ"])
+        self.assertEqual([x["main_ingredient_code"] for x in rx.filter_wap_results(rs, "azacitidine", "PO")], ["484303ATB"])
+        self.assertEqual(rx.filter_wap_results(rs, "trifluridine", "PO"), [])   # 점안제는 제외 → 국내가 대체
+
+    def test_salt_names_and_5fu_aliases(self):
+        rs = [self._r("161401BIJ", "fluorouracil-5 500mg"), self._r("161430BIJ", "5-fluorouracil   0.25g(50mg/mL)"),
+              self._r("A1BIJ", "x")]
+        self.assertEqual(len(rx.filter_wap_results(rs, "5-fluorouracil", "IV")), 2)
+        oc = [self._r("203702BIJ", "octreotide acetate (as octreotide   10mg)")]
+        self.assertEqual(len(rx.filter_wap_results(oc, "octreotide", "IM")), 1)
+
+    def test_oral_prefers_solid_over_liquid(self):
+        rs = [self._r("193101ALQ", "prednisolone   1.5g(3mg/mL)", 44), self._r("193102ATB", "prednisolone   5mg", 30)]
+        self.assertEqual([x["main_ingredient_code"] for x in rx.filter_wap_results(rs, "prednisolone", "PO")], ["193102ATB"])
+
+    def test_wap_price_uses_weighted_avg_and_aliases(self):
+        class _W:
+            calls = []
+            @staticmethod
+            def lookup(date, q=None, code=None, **kw):
+                _W.calls.append(q)
+                if q == "5-fluorouracil":
+                    return {"available": True, "period": "2026 하반기", "results": [
+                        {"main_ingredient_code": "161431BIJ", "ingredient_name": "5-fluorouracil   0.5g(50mg/mL)", "weighted_avg_price": 3210},
+                        {"main_ingredient_code": "161432BIJ", "ingredient_name": "5-fluorouracil   1g(50mg/mL)", "weighted_avg_price": 4383}]}
+                return {"available": True, "results": []}
+        import sys, types
+        mod = types.ModuleType("agents.scrapers.ingredient_wap"); mod.lookup = _W.lookup
+        old = sys.modules.get("agents.scrapers.ingredient_wap")
+        sys.modules["agents.scrapers.ingredient_wap"] = mod
+        import agents.scrapers as pkg
+        old_attr = getattr(pkg, "ingredient_wap", None); pkg.ingredient_wap = mod
+        try:
+            ns = _load_server_pricing(_FakePriceDb(), wap_configured=True)
+            pm = ns["_onco_unit_price"]("Fluorouracil(CI)", "weighted_avg", "2026-12-10", "2026.12.10", route="IV")
+        finally:
+            if old is not None: sys.modules["agents.scrapers.ingredient_wap"] = old
+            else: sys.modules.pop("agents.scrapers.ingredient_wap", None)
+            if old_attr is not None: pkg.ingredient_wap = old_attr
+            else: delattr(pkg, "ingredient_wap")
+        self.assertTrue(pm["available"])
+        self.assertEqual(pm["source"], "weighted_avg")
+        self.assertEqual(pm["code"], "161432BIJ")                 # mg당 최저 규격
+        self.assertAlmostEqual(pm["price_per_mg"], 4383 / 1000)
+        self.assertNotIn("fallback", pm)
+
+
 if __name__ == "__main__":
     unittest.main()

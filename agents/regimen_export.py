@@ -104,12 +104,51 @@ def _product_form(product_name_kr: str | None) -> str:
     return ""
 
 
-def rank_domestic_candidates(cands: list[dict], inn: str, route: str | None = None) -> list[dict]:
-    """find_by_ingredient_strength 후보 → 동일 성분·단일제·투여경로 일치 우선 정렬(원 순서 보존).
+def _wap_code_form(code: str | None) -> str:
+    """HIRA 주성분코드 끝 3자리 → 'injection'(…IJ) | 'oral'(A…: ATB·ACS 등) | ''."""
+    suf = (code or "").strip().upper()[-3:]
+    if "IJ" in suf:
+        return "injection"
+    if suf.startswith("A"):
+        return "oral"
+    return ""
 
-    접두 LIKE 는 'paclitaxel%' 에 아브락산(paclitaxel(albumin-bound)), 'prednisolone%' 에
-    점안액까지 섞는다. 성분명 부분이 INN 과 같거나(INN+염) 일치하는 단일제를 앞으로.
-    """
+
+def _wap_name(raw: str | None) -> str:
+    """WAP ingredient_name → 성분명 부분(소문자). 'enzalutamide   40mg'→'enzalutamide',
+    '5-fluorouracil   0.25g(50mg/mL)'→'fluorouracil', 'octreotide acetate (as octreotide   10mg)'→'octreotide acetate'."""
+    t = re.sub(r"\s+", " ", (raw or "").strip().lower())
+    m = re.match(r"^(.*?)(?:\s+(?=\(?\d)|\s+\(as\b|$)", t)
+    name = (m.group(1) if m else t).strip(" ,(")
+    name = re.sub(r"^5-", "", name)
+    name = re.sub(r"-5$", "", name)
+    return name
+
+
+def filter_wap_results(results: list[dict], inn: str, route: str | None = None) -> list[dict]:
+    """WAP q= 검색(부분일치) 결과 → 같은 성분·단일제·투여경로 일치만. 없으면 [] (호출부가 국내 상한금액으로 대체).
+
+    'paclitaxel' 검색에 알부민결합형·복합제가, 'azacitidine' 에 경구제(오누렉)가, 'trifluridine' 에 점안제가 섞인다.
+    주성분코드 끝 3자리로 제형을 가른다(…IJ 주사, A… 경구)."""
+    key = re.sub(r"-5$", "", re.sub(r"^5-", "", (inn or "").strip().lower()))
+    r = (route or "").strip().lower()
+    want = "injection" if r in _INJECTION_ROUTES else "oral" if r in _ORAL_ROUTES else ""
+    out = []
+    for x in results or []:
+        raw = (x.get("ingredient_name") or "").lower()
+        name = _wap_name(raw)
+        exact = name == key or (name.startswith(key + " ") and all(
+            w in _SALT_WORDS for w in name[len(key):].split()))
+        form = _wap_code_form(x.get("main_ingredient_code"))
+        if exact and "+" not in raw and "," not in raw and form and (not want or form == want):
+            out.append(x)
+    if want == "oral":   # 경구는 정·캡슐(AT*·AC*) 우선 — 액상(ALQ 등)은 mL 단위라 가격·함량이 어긋난다
+        solid = [x for x in out if (x.get("main_ingredient_code") or "").upper()[-3:-1] in ("AT", "AC")]
+        out = solid or out
+    return out
+
+
+def _candidate_scorer(inn: str, route: str | None):
     key = (inn or "").strip().lower()
     r = (route or "").strip().lower()
     want = "injection" if r in _INJECTION_ROUTES else "oral" if r in _ORAL_ROUTES else ""
@@ -128,12 +167,63 @@ def rank_domestic_candidates(cands: list[dict], inn: str, route: str | None = No
         return (0 if exact else 1, 0 if single else 1, 0 if form_ok else 1,
                 1 if form == "topical" else 0, liquid_penalty)
 
+    return score, want
+
+
+def rank_domestic_candidates(cands: list[dict], inn: str, route: str | None = None) -> list[dict]:
+    """find_by_ingredient_strength 후보 → 동일 성분·단일제·투여경로 일치 우선 정렬(원 순서 보존).
+
+    접두 LIKE 는 'paclitaxel%' 에 아브락산(paclitaxel(albumin-bound)), 'prednisolone%' 에
+    점안액까지 섞는다. 성분명 부분이 INN 과 같거나(INN+염) 일치하는 단일제를 앞으로.
+    """
+    score, want = _candidate_scorer(inn, route)
     pool = list(cands or [])
     if want:   # 전신 투여 레지멘에 점안액·연고 등 국소제는 가격 후보에서 제외
         pool = [c for c in pool if _product_form(c.get("product_name_kr")) != "topical"]
     indexed = list(enumerate(pool))
     indexed.sort(key=lambda t: (score(t[1]), t[0]))
     return [c for _, c in indexed]
+
+
+def top_tier_candidates(ranked: list[dict], inn: str, route: str | None = None) -> list[dict]:
+    """rank_domestic_candidates 결과 중 1순위와 같은 점수(동일 성분·단일제·경로 일치)인 후보만."""
+    if not ranked:
+        return []
+    score, _ = _candidate_scorer(inn, route)
+    best = score(ranked[0])
+    return [c for c in ranked if score(c) == best]
+
+
+def product_family(name: str | None) -> str:
+    """제품명 → 같은 제품(규격만 다른 것) 묶음 키. '페마자이레정4.5밀리그램(페미가티닙)_(4.5mg/1정)'→'페마자이레정'.
+    첫 숫자 앞까지(없으면 괄호 앞까지). 규격마다 같은 정당 가격인 제품(예: 4.5/9/13.5mg 모두 동일가)을 한 묶음으로 본다."""
+    n = re.split(r"[(_]", (name or "").strip(), maxsplit=1)[0]
+    m = re.match(r"[^\d]+", n)
+    return (m.group(0) if m else n).strip().lower() or (name or "")
+
+
+def pick_median_price(options: list[dict]) -> dict | None:
+    """단가 후보 → 대표 1건. ① 같은 제품(규격만 다른 묶음)은 mg당 단가가 가장 낮은 규격 — 큰 규격 1개로 용량을 맞추는
+    실제 처방과 같다(규격별 동일가 제품을 mg당 중앙값으로 잡으면 작은 규격 단가가 섞여 과대) ② 제품 간 mg당 단가 중앙값
+    (짝수면 낮은 쪽). 반환에 제품 수·최저/최고 mg당 단가를 붙인다.
+
+    2026-12-10: 예전엔 가장 비싼 제품(정렬이 max_price DESC)이 대표 — 같은 성분 제품 간 mg당 단가가 최대 4배
+    (테모졸로미드 442 vs 108 원/mg) 차이여도 가장 비싼 값. 가중평균(WAP) 미연결 상태의 대체값이므로 중앙값을 쓰고
+    범위를 함께 알려 사용자가 판단하게 한다."""
+    good = [o for o in options if o.get("price_per_mg") and o["price_per_mg"] > 0]
+    if not good:
+        return None
+    fam: dict[str, dict] = {}
+    for o in good:
+        k = product_family(o.get("label"))
+        if k not in fam or o["price_per_mg"] < fam[k]["price_per_mg"]:
+            fam[k] = o
+    ordered = sorted(fam.values(), key=lambda o: o["price_per_mg"])
+    pick = dict(ordered[(len(ordered) - 1) // 2])
+    pick["n_candidates"] = len(ordered)
+    pick["ppm_min"] = ordered[0]["price_per_mg"]
+    pick["ppm_max"] = ordered[-1]["price_per_mg"]
+    return pick
 
 
 def compute_drug_cost(d: dict, pm: dict) -> dict:
@@ -282,6 +372,9 @@ def _regimen_sheet(ws, reg: dict):
         eff_src = price.get("source") or d.get("price_source") or ""
         ws.cell(r, 17, (("가중평균" if eff_src == "weighted_avg" else "국내 상한금액")
                         + (f" · {price.get('label')}" if price.get("label") else "")
+                        + (f" · 동일 성분 {price.get('n_candidates')}개 제품 중 mg당 중앙값(mg당 {price.get('ppm_min'):,.0f}~{price.get('ppm_max'):,.0f}원)"
+                           if (price.get("n_candidates") or 0) > 1 and price.get("ppm_min") is not None
+                           and price.get("ppm_max") is not None else "")
                         + (" · 가중평균 연결 전(국내가 대체)" if price.get("fallback") else "")
                         + ("" if price.get("available", True)
                            else f" · 미산출: {friendly_price_reason(price.get('reason'))}")))

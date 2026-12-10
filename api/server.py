@@ -5025,7 +5025,7 @@ def _domestic_unit_price(inn: str, dot_date: str, ref: str = "", route: str | No
     INN 매칭: 정본 약제명 변형('Fluorouracil(bolus)'→'Fluorouracil', 'nab-Paclitaxel'→
     'paclitaxel(albumin-bound)') → drug_latest 영문 ingredient 접두 후보 → 동일성분·단일제·경로 우선.
     """
-    from agents.regimen_export import price_lookup_keys, rank_domestic_candidates
+    from agents.regimen_export import pick_median_price, price_lookup_keys, rank_domestic_candidates, top_tier_candidates
     ref = (ref or "").strip()
     if ref and re.fullmatch(r"\d{6,}", ref):
         row = db.get_price_at_date(ref, dot_date)
@@ -5049,13 +5049,31 @@ def _domestic_unit_price(inn: str, dot_date: str, ref: str = "", route: str | No
     for key in keys:
         reps = rank_domestic_candidates(db.find_by_ingredient_strength(key, limit=40), key, route)
         seen_any = seen_any or bool(reps)
-        for rep in reps:
+        # 같은 성분·단일제·경로 일치 후보 전체의 mg당 단가 중앙값 제품을 대표로(2026-12-10) — 이전: 가장 비싼 제품
+        options: list[dict] = []
+        for rep in top_tier_candidates(reps, key, route):
             row = db.get_price_at_date(rep.get("insurance_code") or "", dot_date)
             if not row:
                 continue
             price = row.get("max_price")
             priced_any = priced_any or bool(price)
             # 함량: drug_latest rep(영문 ingredient·함량) 우선, 이력행 보조 (이력행 ingredient/strength 는 종종 비거나 'mL')
+            content = _total_content_mg(rep.get("ingredient"), rep.get("dosage_strength"),
+                                        row.get("dosage_strength"), row.get("ingredient"))
+            if price and content:
+                options.append({"available": True, "source": "domestic", "label": row.get("product_name_kr"),
+                                "code": rep.get("insurance_code"), "unit_price": price, "content_mg": content,
+                                "price_per_mg": price / content, "priceDate": row.get("apply_date")})
+        picked = pick_median_price(options)
+        if picked:
+            return picked
+        # 1순위 묶음에 가격이 없으면 예전처럼 나머지 후보를 차례로
+        for rep in reps:
+            row = db.get_price_at_date(rep.get("insurance_code") or "", dot_date)
+            if not row:
+                continue
+            price = row.get("max_price")
+            priced_any = priced_any or bool(price)
             content = _total_content_mg(rep.get("ingredient"), rep.get("dosage_strength"),
                                         row.get("dosage_strength"), row.get("ingredient"))
             if price and content:
@@ -5087,7 +5105,7 @@ def _onco_unit_price(inn: str, source: str, date: str, dot_date: str, ref: str =
         if not _wap_configured():
             dom = _domestic_unit_price(inn, dot_date, ref=ref, route=route)
             return {**dom, "requested_source": "weighted_avg", "fallback": True, "note": WAP_NOT_CONNECTED_NOTE}
-        wap_pm = _onco_wap_unit_price(inn, date, ref)
+        wap_pm = _onco_wap_unit_price(inn, date, ref, route=route)
         if wap_pm.get("available"):
             return wap_pm
         dom = _domestic_unit_price(inn, dot_date, ref=ref, route=route)
@@ -5095,7 +5113,7 @@ def _onco_unit_price(inn: str, source: str, date: str, dot_date: str, ref: str =
     return _domestic_unit_price(inn, dot_date, ref=ref, route=route)
 
 
-def _onco_wap_unit_price(inn: str, date: str, ref: str = "") -> dict:
+def _onco_wap_unit_price(inn: str, date: str, ref: str = "", route: str | None = None) -> dict:
     """WAP(주성분 가중평균) 단위가. 키 설정 전제. 실패 사유는 사용자 문구로 정제."""
     from agents.regimen_export import friendly_price_reason
     source = "weighted_avg"
@@ -5106,23 +5124,31 @@ def _onco_wap_unit_price(inn: str, date: str, ref: str = "") -> dict:
             inn = en
     if ref and re.fullmatch(r"\d{6,}", ref):
         ref = ""                                    # 보험코드(브랜드) ref 는 WAP 코드가 아님
+    from agents.regimen_export import filter_wap_results, price_lookup_keys
     from agents.scrapers import ingredient_wap
-    wap = ingredient_wap.lookup(date, code=ref) if ref else ingredient_wap.lookup(date, q=inn)
-    if not wap.get("available") or not wap.get("results"):
-        return {"available": False, "reason": friendly_price_reason(wap.get("reason") or "가중평균 없음")}
-    cand = []
-    for r in wap["results"]:
-        price = r.get("weighted_avg_price")
-        content = _total_content_mg(r.get("ingredient_name"))
-        if price and content:
-            cand.append({"code": r.get("main_ingredient_code"), "label": r.get("ingredient_name"),
-                         "unit_price": price, "content_mg": content, "price_per_mg": price / content})
-    if not cand:
-        return {"available": False, "reason": "규격 함량 해석 실패"}
-    cand.sort(key=lambda x: x["price_per_mg"])   # mg당 최저(대형 vial) 우선
-    best = cand[0]
-    return {"available": True, "source": source, "period": wap.get("period"),
-            "alternatives": cand[:8], **best}
+    last_reason = "가중평균 없음"
+    # 별칭 순서대로(예: Fluorouracil(CI) → 5-fluorouracil → Fluorouracil). 코드(ref) 고정이면 그 규격만.
+    for key in ([inn] if ref else price_lookup_keys(inn)):
+        wap = ingredient_wap.lookup(date, code=ref) if ref else ingredient_wap.lookup(date, q=key)
+        if not wap.get("available") or not wap.get("results"):
+            last_reason = wap.get("reason") or last_reason
+            continue
+        # 같은 성분 단일제·투여경로 일치만 — 알부민결합형·복합제·점안제·경구/주사 혼입 제거(코드 고정 조회는 그대로)
+        rows = wap["results"] if ref else filter_wap_results(wap["results"], key, route)
+        cand = []
+        for r in rows:
+            price = r.get("weighted_avg_price")
+            content = _total_content_mg(r.get("ingredient_name"))
+            if price and content:
+                cand.append({"code": r.get("main_ingredient_code"), "label": r.get("ingredient_name"),
+                             "unit_price": price, "content_mg": content, "price_per_mg": price / content})
+        if not cand:
+            last_reason = "규격 함량 해석 실패" if rows else last_reason
+            continue
+        cand.sort(key=lambda x: x["price_per_mg"])   # 규격 중 mg당 최저(대형 vial) 우선 — 가격은 제품별이 아니라 주성분 규격별 가중평균
+        return {"available": True, "source": source, "period": wap.get("period"),
+                "alternatives": cand[:8], **cand[0]}
+    return {"available": False, "reason": friendly_price_reason(last_reason)}
 
 
 _COUNT_UNITS = {"정", "tab", "tablet", "캡슐", "cap", "capsule", "포", "환", "매", "vial", "바이알", "unit", "단위"}

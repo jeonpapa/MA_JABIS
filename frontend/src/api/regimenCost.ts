@@ -79,6 +79,7 @@ export interface OncoDrug {
   price?: { available: boolean; reason?: string; label?: string; unit_price?: number;
             content_mg?: number; price_per_mg?: number; period?: string; source?: string;
             code?: string; priceDate?: string;
+            n_candidates?: number; ppm_min?: number; ppm_max?: number;   // 동일 성분 제품 수·mg당 단가 최저/최고(대표=중앙값 제품)
             fallback?: boolean; requested_source?: PriceSource; note?: string };  // WAP 미연결 → 국내가 대체
   missing_reason?: string | null;   // 비용 미산출 사유 (약가 매칭 없음 / 용량 정보 없음 …)
   course_reason?: string | null;    // 전체코스 미산출 사유 (총사이클 미입력)
