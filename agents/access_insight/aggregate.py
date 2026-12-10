@@ -19,10 +19,13 @@ wall-clock 금지: 순수 집계 함수는 `as_of`/`today` 를 주입받아야 �
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional, Union
+
+_log = logging.getLogger(__name__)
 
 PathLike = Union[str, Path]
 
@@ -599,10 +602,13 @@ def leaderboard(
     path = str(db_path or DEFAULT_DB_PATH)
     conn = _connect(path)
     try:
+        # 약제 마스터에 없는 drug_id(삭제된 카드의 고아 신호)는 제외 — 한 건 때문에
+        # 리더보드 전체가 500 이 되지 않도록 (개선요청 #10, 2026-12-10).
         drug_ids = [
             r[0]
             for r in conn.execute(
-                "SELECT DISTINCT drug_id FROM amjilsim_media_signals WHERE drug_id IS NOT NULL"
+                "SELECT DISTINCT s.drug_id FROM amjilsim_media_signals s "
+                "JOIN amjilsim_drugs d ON d.drug_id = s.drug_id"
             ).fetchall()
         ]
         if today:
@@ -617,7 +623,11 @@ def leaderboard(
 
     items = []
     for drug_id in drug_ids:
-        m = drug_momentum(drug_id, db_path=path, window_days=window_days)
+        try:
+            m = drug_momentum(drug_id, db_path=path, window_days=window_days)
+        except ValueError as e:
+            _log.warning("leaderboard: drug_id=%s 건너뜀 (%s)", drug_id, e)
+            continue
         if want == "oncology" and m.get("is_oncology") != 1:
             continue
         if want == "general" and m.get("is_oncology") == 1:

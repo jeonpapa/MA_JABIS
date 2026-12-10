@@ -1265,10 +1265,19 @@ def delete_drug(drug_id: int) -> dict:
         ).rowcount
         n = conn.execute(
             "DELETE FROM amjilsim_drugs WHERE drug_id = ?", (drug_id,)).rowcount
+        # 언론 신호도 함께 정리 — 남기면 Access Insight 리더보드가 고아 drug_id 로
+        # 깨진다 (개선요청 #10, 2026-12-10). 약제가 실제로 지워진 경우에만.
+        n_signals = 0
+        if n and conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='amjilsim_media_signals'"
+        ).fetchone():
+            n_signals = conn.execute(
+                "DELETE FROM amjilsim_media_signals WHERE drug_id = ?", (drug_id,)
+            ).rowcount
         conn.commit()
     if n == 0:
         raise LookupError(f"약제 없음: {drug_id}")
-    return {"drug_id": drug_id, "deleted_events": n_events}
+    return {"drug_id": drug_id, "deleted_events": n_events, "deleted_signals": n_signals}
 
 
 # ── Admin CRUD: queue events ────────────────────────────────────────────────

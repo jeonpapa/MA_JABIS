@@ -4921,7 +4921,8 @@ def _wap_pick_representative(ingredient_name: str | None) -> dict | None:
     return matched[0]
 
 
-_CONC_PAREN_STRIP_RE = re.compile(r"\([^)]*?/\s*m?[lL][^)]*?\)")
+# 2026-12-10: 가장 안쪽 농도 괄호만 제거 — "(as gemcitabine 1g(38mg/mL))" 에서 바깥 괄호째 지워 함량을 잃던 문제
+_CONC_PAREN_STRIP_RE = re.compile(r"\([^()]*?/\s*m?[lL][^()]*?\)")
 _AMOUNT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(밀리그램|㎎|mg|그램|g)", re.IGNORECASE)
 
 
@@ -5044,6 +5045,7 @@ def _domestic_unit_price(inn: str, dot_date: str, ref: str = "", route: str | No
             keys.append(en)
     keys += [k for k in price_lookup_keys(inn) if re.search(r"[A-Za-z]", k)]
     seen_any = False
+    priced_any = False
     for key in keys:
         reps = rank_domestic_candidates(db.find_by_ingredient_strength(key, limit=40), key, route)
         seen_any = seen_any or bool(reps)
@@ -5052,6 +5054,7 @@ def _domestic_unit_price(inn: str, dot_date: str, ref: str = "", route: str | No
             if not row:
                 continue
             price = row.get("max_price")
+            priced_any = priced_any or bool(price)
             # 함량: drug_latest rep(영문 ingredient·함량) 우선, 이력행 보조 (이력행 ingredient/strength 는 종종 비거나 'mL')
             content = _total_content_mg(rep.get("ingredient"), rep.get("dosage_strength"),
                                         row.get("dosage_strength"), row.get("ingredient"))
@@ -5059,8 +5062,13 @@ def _domestic_unit_price(inn: str, dot_date: str, ref: str = "", route: str | No
                 return {"available": True, "source": "domestic", "label": row.get("product_name_kr"),
                         "code": rep.get("insurance_code"), "unit_price": price, "content_mg": content,
                         "price_per_mg": price / content, "priceDate": row.get("apply_date")}
-    return {"available": False, "source": "domestic",
-            "reason": "해당 기준일 국내 상한금액 없음" if seen_any else "국내 약가 매칭 없음"}
+    if seen_any and priced_any:
+        reason = "규격 함량 해석 실패(가격은 있음)"
+    elif seen_any:
+        reason = "해당 기준일 국내 상한금액 없음"
+    else:
+        reason = "국내 약가 매칭 없음"
+    return {"available": False, "source": "domestic", "reason": reason}
 
 
 def _onco_unit_price(inn: str, source: str, date: str, dot_date: str, ref: str = "",

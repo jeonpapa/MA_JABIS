@@ -26,6 +26,9 @@ COUNT_UNITS = {"정", "tab", "tablet", "캡슐", "cap", "capsule", "포", "환",
 _PRICE_KEY_ALIASES = {
     "nab-paclitaxel": "paclitaxel(albumin-bound)",
     "liposomal doxorubicin": "liposomal doxorubicin",
+    # 2026-12-10: 국내 목록 표기 차이 — 5-FU 는 '5-fluorouracil', 프레드니손은 국내 미등재라 프레드니솔론(동일 용량 환산)
+    "fluorouracil": "5-fluorouracil",
+    "prednisone": "prednisolone",
 }
 _SALT_WORDS = {"hydrochloride", "hcl", "acetate", "sodium", "mesylate", "mesilate", "maleate",
                "sulfate", "tosylate", "citrate", "phosphate", "dihydrochloride", "besylate",
@@ -59,6 +62,9 @@ def price_lookup_keys(ingredient: str | None) -> list[str]:
     out.append(s)
     stripped = re.sub(r"\([^)]*\)", "", s).strip()                 # (bolus)/(CI)/(HD)/(ATRA)
     stripped = re.sub(r"\s+(LAR|SR|XR|ER)$", "", stripped, flags=re.I).strip()
+    alias2 = _PRICE_KEY_ALIASES.get(stripped.lower()) if stripped else None   # 'Fluorouracil(CI)' → 5-fluorouracil
+    if alias2 and alias2 not in out:
+        out.insert(0, alias2)
     if stripped and stripped not in out:
         out.append(stripped)
     if "/" in stripped:                                            # 복합제 첫 성분
@@ -158,14 +164,16 @@ def compute_drug_cost(d: dict, pm: dict) -> dict:
         cyc, reason = None, "주기(일) 미입력"
     course_reason = None
     if cyc is not None:
-        yearly = cyc * 365 / cycle_days
-        cost.update(cycle=round(cyc), monthly=round(cyc * 30 / cycle_days),
-                    yearly=round(yearly), daily=round(yearly / 365))
         tc = d.get("total_cycles")
         try:
             tc = float(tc) if tc not in (None, "") else None
         except (TypeError, ValueError):
             tc = None
+        # 2026-12-10: 총사이클이 1년보다 짧으면(예: 카보플라틴 4주기) 연간 비용은 그 사이클까지만 — 이전엔 1년 내내 투여로 계산
+        cycles_per_year = 365 / cycle_days
+        yearly = cyc * (min(cycles_per_year, tc) if tc and tc > 0 else cycles_per_year)
+        cost.update(cycle=round(cyc), monthly=round(cyc * 30 / cycle_days),
+                    yearly=round(yearly), daily=round(cyc / cycle_days))
         if tc and tc > 0:
             cost["course"] = round(cyc * tc)
         else:
@@ -269,7 +277,8 @@ def _regimen_sheet(ws, reg: dict):
         ws.cell(r, 13, f'=IF(OR($I{r}="",$L{r}=""),"",$I{r}*$L{r})')     # 사이클
         ws.cell(r, 14, f'=IF(OR($M{r}="",N($G{r})=0),"",$M{r}*$G{r})')   # 코스
         ws.cell(r, 15, f'=IF(OR($M{r}="",N($F{r})=0),"",$M{r}*30/$F{r})')   # 월
-        ws.cell(r, 16, f'=IF(OR($M{r}="",N($F{r})=0),"",$M{r}*365/$F{r})')  # 연
+        # 연 — 총사이클이 1년보다 짧으면 그 사이클까지만 (API compute_drug_cost 와 동일)
+        ws.cell(r, 16, f'=IF(OR($M{r}="",N($F{r})=0),"",$M{r}*IF(N($G{r})>0,MIN(365/$F{r},$G{r}),365/$F{r}))')
         eff_src = price.get("source") or d.get("price_source") or ""
         ws.cell(r, 17, (("가중평균" if eff_src == "weighted_avg" else "국내 상한금액")
                         + (f" · {price.get('label')}" if price.get("label") else "")
@@ -318,7 +327,7 @@ def build_regimen_xlsx(date: str, source: str, patient: dict, regimens: list[dic
         q = f"'{sn}'"
         cmp_ws.cell(r, 2, f"={q}!M{tot}" if has_cycle else "—")        # 1사이클
         cmp_ws.cell(r, 3, f"={q}!N{tot}" if has_cycle else "—")        # 전체코스
-        cmp_ws.cell(r, 4, f"={q}!P{tot}/365")                          # 일 = 연/365
+        cmp_ws.cell(r, 4, f"={q}!O{tot}/30")                           # 일 = 월/30 (투여 기간 중 하루 평균)
         cmp_ws.cell(r, 5, f"={q}!O{tot}")                              # 월
         cmp_ws.cell(r, 6, f"={q}!P{tot}")                              # 연
     for c, w in [(1, 30), (2, 14), (3, 14), (4, 12), (5, 14), (6, 16)]:
