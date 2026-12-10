@@ -22,7 +22,8 @@
     python scripts/seed_onco_regimens.py --export-from-xlsx   # xlsx → seed JSON 재생성 (로컬, openpyxl 필요)
 
 주의(2026-12-10): seed JSON 에 xlsx 에 없는 수동 보완이 있다 — ref 117·120·142·143(키트루다 병용 화학요법 약제 추가),
-    ref 43(에리불린 염기 용량 1.23mg/m²). --export-from-xlsx 로 재생성하면 사라지므로 xlsx 에 먼저 반영할 것
+    ref 43(에리불린 염기 용량 1.23mg/m²), 투여 횟수·주기 보정 약 30행([Aside 12/10 보정] 노트 — 카페시타빈·레고라페닙·
+    팔보시클립·수니티닙·리보시클립·레날리도마이드·5-FU 지속주입·7+3·MAP·트레멜리무맙 등). --export-from-xlsx 로 재생성하면 사라지므로 xlsx 에 먼저 반영할 것
     (행 삽입 시 ref 순번이 밀리지 않게 해당 레지멘 블록 안에만 추가).
 """
 from __future__ import annotations
