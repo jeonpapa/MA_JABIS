@@ -705,3 +705,32 @@ def test_fixture_proposals_follow_source_rules(tmp_path, monkeypatch):
     assert (park["role"], park["verification_status"]) == ("부장", "verified")
     # 반려로만 닫히는 충돌 제안
     assert ap.reject(by_type["new_person"], reviewer="a", reason="충돌 미해결", db_path=db)["status"] == "rejected"
+
+
+# ── 2026-12-10 사용자 결정: 헤르메스 제안 자동 승인(효력 당일) ─────────────────────────────────
+
+def test_auto_approve_acks_conflicts_approves_and_applies_same_day(db, monkeypatch):
+    monkeypatch.setenv("STAKEHOLDER_AUTO_APPROVE", "1")
+    _proposal(db, "role_change", {"person_id": "P-HIRA-KIM", "role": "실장"}, [E()], conflicts=["감사 degraded", "창 밖 게시일"])
+    _proposal(db, "role_change", {"person_id": "P-HIRA-KIM", "role": "실장"}, [E(evidence_level="E2")], pid="AUD-WEAK")
+    out = ap.auto_approve_open(today=date(2026, 10, 12), db_path=db)
+    assert out["approved"] == ["AUD-1"] and "AUD-WEAK" in out["skipped"]
+    prop = store.get_proposal("AUD-1", db_path=db)
+    assert prop["status"] == "scheduled" and prop["effective_from"] == "2026-10-12" and prop["reviewer"] == ap.AUTO_ACTOR
+    assert ap.apply_scheduled(today=date(2026, 10, 12), db_path=db)["applied_ids"] == ["AUD-1"]
+    assert store.get_person("P-HIRA-KIM", db_path=db)["role"] == "실장"
+    # 근거 부족 제안은 열린 채 + 사유 이벤트 1회(같은 사유 반복 기록 안 함)
+    assert store.get_proposal("AUD-WEAK", db_path=db)["status"] == "needs_review"
+    ap.auto_approve_open(today=date(2026, 10, 12), db_path=db)
+    ev = [e["event"] for e in store.list_proposal_events("AUD-WEAK", db_path=db)]
+    assert ev.count("auto_approve_skipped") == 1
+
+
+def test_auto_approve_can_be_disabled_and_skips_dashboard_origin(db, monkeypatch):
+    _proposal(db, "role_change", {"person_id": "P-HIRA-KIM", "role": "실장"}, [E()])
+    monkeypatch.setenv("STAKEHOLDER_AUTO_APPROVE", "0")
+    assert ap.auto_approve_open(db_path=db) == {"approved": [], "skipped": {}}
+    monkeypatch.setenv("STAKEHOLDER_AUTO_APPROVE", "1")
+    with store.transaction(db) as conn:
+        conn.execute("UPDATE sv_audit_proposal SET origin='dashboard' WHERE proposal_id='AUD-1'")
+    assert ap.auto_approve_open(db_path=db)["approved"] == []

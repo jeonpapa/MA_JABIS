@@ -98,3 +98,11 @@ def _real_platform_db_untouched_after_session():
     assert not changed, (
         f"테스트 세션 중 실제 플랫폼 DB 파일이 바뀌었다: {changed} — sqlite3 가드를 우회한 쓰기(자식 프로세스·다른 드라이버)가 있거나 "
         "외부 프로세스(로컬 스케줄러 등)가 동시에 썼다. 어느 테스트인지 찾아 임시 DB 로 고친다.")
+
+
+
+@pytest.fixture(autouse=True)
+def _stakeholder_auto_approve_off_by_default(monkeypatch):
+    """기존 정책 발언 테스트는 '관리자 수동 승인' 흐름을 전제로 쓰였다 — 자동 승인(2026-12-10, 운영 기본 ON)은
+    테스트에서 기본 OFF, 자동 승인 테스트가 명시적으로 켠다."""
+    monkeypatch.setenv("STAKEHOLDER_AUTO_APPROVE", "0")

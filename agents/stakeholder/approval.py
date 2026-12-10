@@ -1,7 +1,7 @@
 """감사 제안 승인 불변식 + 생성·승인·반려·스케줄 반영 — 소스 stakeholder_service.py 의 1:1 이식.
 
 정책(MONITORING_AUDIT_AGENT_POLICY.md · agents/rules/stakeholder_verbatim_rules.md §3-A/§3-B):
-에이전트는 제안만, 승인·반려는 사람(admin). source_expansion 은 official 이면 공식 E3+, 그 외 E2+; role_change 는
+에이전트는 제안만, 승인·반려는 사람(admin) — 단 2026-12-10 부터 헤르메스 제안은 sync 에서 자동 승인(하단 auto_approve_open, 규칙 §3-C). source_expansion 은 official 이면 공식 E3+, 그 외 E2+; role_change 는
 공식 E3+; new_person 은 E2+ 이고 등록은 항상 candidate. 효력은 익일(KST).
 scheduled → applied 는 소스에 없던 단계로, apply_scheduled(today) 가 매일 sync 잡 안에서 돈다.
 
@@ -366,7 +366,8 @@ def create_proposal(body: Any, *, origin: str, actor: str | None = None,
         return store.get_proposal(proposal_id, conn=conn)
 
 
-def approve(proposal_id: str, *, reviewer: str, reason: str, db_path: str | Path = store.DEFAULT_DB_PATH) -> dict:
+def approve(proposal_id: str, *, reviewer: str, reason: str, db_path: str | Path = store.DEFAULT_DB_PATH,
+            effective_from: str | None = None) -> dict:
     """소스 approve_audit_proposal. 부수 행 삽입 + scheduled 전이(effective_from=익일) + 'approved' 이벤트를 한 트랜잭션으로.
     충돌 확인 행도 같은 트랜잭션에서 읽는다 — 동시 acknowledge 와 직렬화되어 미확인 충돌로 승인되는 일이 없다.
     반환: 갱신된 제안(+ conflicts_status). 오류: 404 · 409(상태·중복·대기·동시결정) ·
@@ -374,7 +375,7 @@ def approve(proposal_id: str, *, reviewer: str, reason: str, db_path: str | Path
     reviewer, reason = _validate_decision(reviewer, reason)
     with _store_errors(), store.transaction(db_path) as conn:
         proposal = store.get_proposal(proposal_id, conn=conn)
-        effective_from, ts = store.tomorrow_kst(), store._ts()
+        effective_from, ts = effective_from or store.tomorrow_kst(), store._ts()
         acks = store.list_conflict_acks(proposal_id, conn=conn)          # 같은 BEGIN IMMEDIATE 안 — 확인과 직렬화
         plan = plan_approval(proposal, _ConnFacts(conn), effective_from=effective_from, ts=ts, reviewer=reviewer,
                              acks=acks)
@@ -591,3 +592,50 @@ def apply_scheduled(*, today: date | str | None = None, actor: str = APPLY_ACTOR
                 failed.append(pid)
     return {"applied": len(applied), "failed": len(failed), "applied_ids": applied, "failed_ids": failed,
             "today": t_iso}
+
+
+# ── 자동 승인(2026-12-10 사용자 결정) ──────────────────────────────────────────────────────────────────
+# "정책 발언 트래킹도 admin 이 승인을 눌러야만 배포가 되는데, 헤르메스가 업데이트되면 자동 배포되도록" —
+# 헤르메스(import·agent_api) 제안은 sync 때 자동으로: 충돌을 자동 확인 → 승인(효력 = 당일) → 같은 sync 의
+# apply_scheduled 가 곧바로 반영한다. 근거 불변식(has_evidence: 출처 E2+/공식 E3+, 직책 공식 E3+)은 그대로 — 통과 못 한
+# 제안은 열린 상태로 남기고 사유를 이벤트로 한 번만 남긴다(관리자가 보거나 헤르메스가 근거를 보강).
+# 끄기: 환경변수 STAKEHOLDER_AUTO_APPROVE=0 (관리자 수동 승인 흐름으로 복귀).
+AUTO_ACTOR = "system:auto_approve"
+AUTO_REASON = "자동 승인 — 헤르메스 업데이트 자동 반영(사용자 결정 2026-12-10)"
+AUTO_ORIGINS = ("import", "agent_api")
+
+
+def auto_approve_enabled() -> bool:
+    import os
+    return (os.environ.get("STAKEHOLDER_AUTO_APPROVE") or "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def auto_approve_open(*, today: date | str | None = None, db_path: str | Path = store.DEFAULT_DB_PATH) -> dict:
+    """열린 헤르메스 제안 자동 승인. 반환 {"approved": [...], "skipped": {id: 사유}}. 예외를 밖으로 내지 않는다."""
+    out: dict = {"approved": [], "skipped": {}}
+    if not auto_approve_enabled():
+        return out
+    t = today or store.today_kst()
+    t_iso = t.isoformat() if isinstance(t, date) else str(t)
+    for p in store.list_proposals(status=list(OPEN_PROPOSAL_STATUSES), db_path=db_path):
+        pid = p["proposal_id"]
+        if (p.get("origin") or "import") not in AUTO_ORIGINS:
+            continue                                    # 관리자가 화면에서 만든 제안은 사람 결정 유지
+        try:
+            for idx in unacknowledged_conflicts(p, list_conflict_acks(pid, db_path=db_path)):
+                acknowledge_conflict(pid, idx, reviewer=AUTO_ACTOR, reason=AUTO_REASON, db_path=db_path)
+            approve(pid, reviewer=AUTO_ACTOR, reason=AUTO_REASON, db_path=db_path, effective_from=t_iso)
+            out["approved"].append(pid)
+        except Exception as exc:  # noqa: BLE001 — 근거 부족 등은 열린 채로 두고 다음 제안
+            msg = getattr(exc, "message", None) or str(exc)
+            out["skipped"][pid] = msg
+            try:
+                events = store.list_proposal_events(pid, db_path=db_path)
+                last = next((e for e in reversed(events) if e.get("event") == "auto_approve_skipped"), None)
+                if not last or last.get("detail") != msg:
+                    with store.transaction(db_path) as conn:
+                        store.add_proposal_event_row(conn, pid, actor=AUTO_ACTOR, event="auto_approve_skipped",
+                                                     detail=msg)
+            except Exception:  # noqa: BLE001
+                logger.warning("auto_approve: %s 건너뜀 기록 실패", pid)
+    return out
