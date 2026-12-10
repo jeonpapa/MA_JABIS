@@ -335,6 +335,17 @@
 
 ---
 
+### 3-C. 헤르메스 제안 자동 승인 (2026-12-10 사용자 결정)
+
+- 사용자 지시: "정책 발언 트래킹도 admin 이 승인을 눌러야만 배포가 되는데, 헤르메스가 업데이트되면 자동 배포되도록."
+- 매 sync(`import_snapshot`) 에서 `approval.auto_approve_open` 이 열린 제안(needs_review·needs_evidence) 중 **헤르메스 출처(origin import·agent_api)** 를 자동 처리:
+  충돌 자동 확인(사유 기록) → 승인(검토자 `system:auto_approve`, **효력 = 당일**) → 같은 sync 의 `apply_scheduled` 가 즉시 반영.
+- **3-A 근거 불변식은 그대로** — 출처 확대 E2+(공식 E3+), 직책 변경 공식 E3+, 신규 인물 E2+·항상 candidate. 통과 못 한 제안은 열린 채로 남고
+  `auto_approve_skipped` 이벤트(사유, 같은 사유는 1회)로 남는다. 관리자 화면에서 만든 제안(origin dashboard)은 사람 결정 유지.
+- 끄기: 운영 환경변수 `STAKEHOLDER_AUTO_APPROVE=0` → 예전 수동 승인 흐름. 테스트는 기본 OFF(tests/conftest.py), 자동 승인 테스트만 켠다.
+
+---
+
 ## 4. 인증 · 접근 등급
 
 ### 4.1 인증 매핑

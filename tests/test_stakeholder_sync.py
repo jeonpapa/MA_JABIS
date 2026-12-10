@@ -435,3 +435,16 @@ def test_contents_api_mismatch_falls_back_to_blob_api(tmp_path, monkeypatch):
     monkeypatch.setattr(sync, "fetch_blob_by_sha_github", lambda *a: b"bad")
     res2 = sync.sync(tmp_path / "root2", tmp_path / "s2.db", repo="o/r", token="t", today=TODAY, fetch_tree=lambda *a: tree)
     assert res2["counts"]["fetch_failed"] == 1 and not (tmp_path / "root2" / "source_manifest.json").exists()
+
+
+
+def test_sync_auto_approves_hermes_proposals_same_day(tmp_path, fixed_today, monkeypatch):
+    """2026-12-10 사용자 결정: 헤르메스 제안은 sync 에서 자동 승인 → 같은 sync 에서 반영(관리자 승인 대기 없음)."""
+    monkeypatch.setenv("STAKEHOLDER_AUTO_APPROVE", "1")
+    res, root, db = _run(tmp_path)
+    assert res["ok"] and res["counts"]["auto_approved"] + res["counts"]["auto_skipped"] == 3
+    statuses = {p["proposal_id"]: p["status"] for p in store.list_proposals(db_path=db)}
+    approved = [pid for pid, st in statuses.items() if st == "applied"]
+    assert approved and res["counts"]["scheduled_applied"] == len(approved)
+    for pid in approved:
+        assert store.get_proposal(pid, db_path=db)["reviewer"] == approval.AUTO_ACTOR

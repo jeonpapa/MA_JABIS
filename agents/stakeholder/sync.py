@@ -965,6 +965,15 @@ def import_snapshot(root: str | Path, db_path: str | Path, *, today: date | None
             logger.exception("stakeholder import 단계 실패: %s", name)
             errors.append(f"{name} 단계 실패: {type(exc).__name__}: {exc}")
 
+    try:   # 2026-12-10: 헤르메스 제안 자동 승인(효력 당일) → 바로 아래 apply_scheduled 가 같은 sync 에서 반영
+        auto = approval.auto_approve_open(today=today, db_path=db_path)
+        counts["auto_approved"] += len(auto["approved"])
+        counts["auto_skipped"] += len(auto["skipped"])
+        for pid, why in auto["skipped"].items():
+            warnings.append(f"자동 승인 보류 {pid}: {why}")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"자동 승인 실패: {exc}")
+
     try:
         ap = approval.apply_scheduled(today=today, db_path=db_path)
         counts["scheduled_applied"] += ap["applied"]
