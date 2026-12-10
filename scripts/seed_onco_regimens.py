@@ -20,6 +20,10 @@
     python scripts/seed_onco_regimens.py --apply --if-empty   # 비었을 때만 적재 (start_production.sh)
     python scripts/seed_onco_regimens.py --apply              # upsert (정본 갱신 반영, 삭제 없음)
     python scripts/seed_onco_regimens.py --export-from-xlsx   # xlsx → seed JSON 재생성 (로컬, openpyxl 필요)
+
+주의(2026-12-10): seed JSON 에 xlsx 에 없는 수동 보완이 있다 — ref 117·120·142·143(키트루다 병용 화학요법 약제 추가),
+    ref 43(에리불린 염기 용량 1.23mg/m²). --export-from-xlsx 로 재생성하면 사라지므로 xlsx 에 먼저 반영할 것
+    (행 삽입 시 ref 순번이 밀리지 않게 해당 레지멘 블록 안에만 추가).
 """
 from __future__ import annotations
 

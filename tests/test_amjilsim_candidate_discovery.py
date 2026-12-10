@@ -324,3 +324,35 @@ def test_nhis_matching_skips_auto_candidates_and_never_creates(tmp_path, monkeyp
     assert res["matched_drugs"] == 0 and {r["product_name"] for r in res["unmatched"]} == {"엔허투주", "새공단약정"}
     assert conn.execute("SELECT COUNT(*) FROM amjilsim_drugs").fetchone()[0] == 3   # 공단 행으로 약제 생성 없음
     conn.close()
+
+
+# ── 2026-12-09 사용자 결정(레이저티닙 오탐): 성분명 이름·심의 맥락 없는 기사 제외 ──
+
+def test_skips_ingredient_only_name(tmp_path):
+    db = _db(tmp_path)
+    arts = [_art("레이저티닙 병용요법 암질심 상정", "유한양행 레이저티닙이 암질심에 상정된다")]
+    permit = {"source": "mfds_api", "item_name": "렉라자정80밀리그램(레이저티닙메실산염일수화물)",
+              "main_ingr": "레이저티닙메실산염일수화물", "main_ingr_eng": "lazertinib mesylate monohydrate",
+              "entp_name": "(주)유한양행", "atc_code": "L01EB"}
+    res = discover_candidates(arts, db, extractor=_extractor({arts[0].title: [{"brand_kr": "레이저티닙", "ingredient": "레이저티닙"}]}),
+                              permit_lookup=lambda b: permit)
+    assert res["added"] == [] and "레이저티닙" not in _rows(db)
+    assert any("성분명" in s["reason"] for s in res["skipped"])
+
+
+def test_skips_general_column_without_committee_context(tmp_path):
+    db = _db(tmp_path)
+    arts = [_art("[이슈 직썰] 韓 임상시험 유치 경쟁력 약화…신약 허가·급여제도 개선",
+                 "국산 신약 렉라자는 해외 임상으로 성과를 냈다. 한편 암질심 운영 방식에 대한 개선 요구도 나온다.")]
+    res = discover_candidates(arts, db, extractor=_extractor({arts[0].title: [{"brand_kr": "렉라자"}]}),
+                              permit_lookup=lambda b: {**MFDS_OK, "item_name": "렉라자정80밀리그램"})
+    assert res["added"] == []
+    assert any("심의 맥락" in s["reason"] for s in res["skipped"])
+
+
+def test_snippet_sentence_with_brand_and_committee_term_passes(tmp_path):
+    db = _db(tmp_path)
+    arts = [_art("12월 항암제 급여 전망", "엔허투가 이달 암질심에 상정될 예정이다. 다른 약제는 미정.")]
+    res = discover_candidates(arts, db, extractor=_extractor({arts[0].title: [{"brand_kr": "엔허투"}]}),
+                              permit_lookup=lambda b: MFDS_OK)
+    assert [a["brand_kr"] for a in res["added"]] == ["엔허투"]

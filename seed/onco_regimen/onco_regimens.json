@@ -9,7 +9,7 @@
  },
  "counts": {
   "onco_regimen": 144,
-  "onco_regimen_drug": 251
+  "onco_regimen_drug": 260
  },
  "regimen_columns": [
   "ref",
@@ -1868,7 +1868,7 @@
      "seq": 1,
      "ingredient": "Eribulin",
      "drug_group": "2",
-     "dose_value": 1.4,
+     "dose_value": 1.23,
      "unit": "mg/m2",
      "dose_days": "D1,8",
      "per_cycle": 2.0,
@@ -1876,7 +1876,7 @@
      "cycle_label": "q3w",
      "total_cycles": null,
      "route": "IV",
-     "note": null,
+     "note": "에리불린(염기) 1.23mg/m² = 메실산염 1.4mg/m² — 국내 약가 함량(염기) 기준",
      "src": "NCCN v2025/허가사항",
      "verify": "NCCN확인"
     }
@@ -4746,11 +4746,75 @@
      "per_cycle": 1.0,
      "cycle_days": 21,
      "cycle_label": "q3w",
-     "total_cycles": null,
+     "total_cycles": 17,
      "route": "IV",
-     "note": "KEYNOTE-522 neoadjuvant→adjuvant",
+     "note": "KEYNOTE-522: 선행 8주기 + 수술 후 9주기(총 17)",
      "src": "NCCN v2025/허가사항",
      "verify": "NCCN확인"
+    },
+    {
+     "seq": 2,
+     "ingredient": "Paclitaxel",
+     "drug_group": "1",
+     "dose_value": 80.0,
+     "unit": "mg/m2",
+     "dose_days": "D1,8,15",
+     "per_cycle": 3.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 4,
+     "route": "IV",
+     "note": "주 1회 ×12주(=21일 주기 4회)",
+     "src": "KEYNOTE-522",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
+    },
+    {
+     "seq": 3,
+     "ingredient": "Carboplatin",
+     "drug_group": "1",
+     "dose_value": 5.0,
+     "unit": "AUC",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 4,
+     "route": "IV",
+     "note": "AUC5 q3w ×4 (또는 AUC1.5 주1회)",
+     "src": "KEYNOTE-522",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
+    },
+    {
+     "seq": 4,
+     "ingredient": "Doxorubicin",
+     "drug_group": "1",
+     "dose_value": 60.0,
+     "unit": "mg/m2",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 4,
+     "route": "IV",
+     "note": "AC ×4 (또는 에피루비신 90)",
+     "src": "KEYNOTE-522",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
+    },
+    {
+     "seq": 5,
+     "ingredient": "Cyclophosphamide",
+     "drug_group": "1",
+     "dose_value": 600.0,
+     "unit": "mg/m2",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 4,
+     "route": "IV",
+     "note": "AC ×4",
+     "src": "KEYNOTE-522",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
     }
    ]
   },
@@ -4899,6 +4963,22 @@
      "note": "+백금",
      "src": null,
      "verify": null
+    },
+    {
+     "seq": 4,
+     "ingredient": "Cisplatin",
+     "drug_group": "1",
+     "dose_value": 80.0,
+     "unit": "mg/m2",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 6,
+     "route": "IV",
+     "note": "KEYNOTE-811 FP 기준(CAPOX 대안). 시스플라틴 최대 6주기",
+     "src": "KEYNOTE-811",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
     }
    ]
   },
@@ -5707,6 +5787,38 @@
      "note": "KEYNOTE-590; +백금/5FU",
      "src": "NCCN v2025/허가사항",
      "verify": "NCCN확인"
+    },
+    {
+     "seq": 2,
+     "ingredient": "Cisplatin",
+     "drug_group": "1",
+     "dose_value": 80.0,
+     "unit": "mg/m2",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 6,
+     "route": "IV",
+     "note": "KEYNOTE-590: 시스플라틴 최대 6주기",
+     "src": "KEYNOTE-590",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
+    },
+    {
+     "seq": 3,
+     "ingredient": "Fluorouracil(CI)",
+     "drug_group": "1",
+     "dose_value": 800.0,
+     "unit": "mg/m2/day",
+     "dose_days": "D1-5",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": null,
+     "route": "IV",
+     "note": "KEYNOTE-590: 5-FU 800mg/m²/일 D1-5 지속주입",
+     "src": "KEYNOTE-590",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
     }
    ]
   },
@@ -5732,9 +5844,41 @@
      "cycle_label": "q3w",
      "total_cycles": null,
      "route": "IV",
-     "note": "KEYNOTE-826",
+     "note": "KEYNOTE-826; 베바시주맙 15mg/kg q3w 는 선택(비용 미포함)",
      "src": "NCCN v2025/허가사항",
      "verify": "NCCN확인"
+    },
+    {
+     "seq": 2,
+     "ingredient": "Paclitaxel",
+     "drug_group": "1",
+     "dose_value": 175.0,
+     "unit": "mg/m2",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 6,
+     "route": "IV",
+     "note": "KEYNOTE-826 화학 최대 6주기",
+     "src": "KEYNOTE-826",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
+    },
+    {
+     "seq": 3,
+     "ingredient": "Cisplatin",
+     "drug_group": "1",
+     "dose_value": 50.0,
+     "unit": "mg/m2",
+     "dose_days": "D1",
+     "per_cycle": 1.0,
+     "cycle_days": 21,
+     "cycle_label": "q3w",
+     "total_cycles": 6,
+     "route": "IV",
+     "note": "또는 Carboplatin AUC5",
+     "src": "KEYNOTE-826",
+     "verify": "Aside 보완 2026-12-10 · 원 프로토콜 확인 필요"
     }
    ]
   },

@@ -141,15 +141,20 @@ export default function RegimenCostPage() {
   }, [query, addTarget, addMode, useWapSearch, asOfDate]);
 
   // 레지멘 1건 재계산 (행별 price_source/ref/inn 그대로 전달)
+  // 카드별 최신 요청 번호 — 늦게 도착한 예전 응답이 새 결과(용법 채운 행)를 덮어쓰지 않게 (2026-12-10)
+  const recomputeSeq = useRef<Record<number, number>>({});
   const recompute = useCallback(async (ri: number, rows?: OncoDrug[]) => {
     const cur = ref.current;
     const list = rows ?? cur.regimens[ri]?.oncoDrugs ?? [];
+    const my = (recomputeSeq.current[ri] || 0) + 1;
+    recomputeSeq.current[ri] = my;
     if (!list.length) {
       setRegimens(p => p.map((r, i) => i === ri ? { ...r, oncoTotals: undefined } : r));
       return;
     }
     try {
       const res = await oncoCost(cur.asOfDate, cur.source, cur.patient, list);
+      if (recomputeSeq.current[ri] !== my) return;   // 더 새 요청이 있음 — 이 응답은 버린다
       setRegimens(p => p.map((r, i) => i !== ri ? r : {
         ...r, oncoDrugs: res.drugs.map((d, j) => ({ ...list[j], ...d })), metrics: res.metrics, oncoTotals: res.totals,
         priceNote: res.priceNote ?? null,
@@ -242,16 +247,21 @@ export default function RegimenCostPage() {
       price_source: opts.price_source, price_ref: opts.price_ref, price_inn: opts.inn, dose_source: 'loading',
     }]);
     setBusyCalc(true);
+    let filled: OncoDrug[] | undefined;
     try {
       const dose = await drugDosing(opts.inn, opts.display);
-      setRegimens(p => p.map((r, i) => i !== ri ? r : {
-        ...r, oncoDrugs: (r.oncoDrugs || []).map(d => d.uid === row.uid ? {
-          ...d, ...dose, uid: row.uid, ingredient: opts.display,
-          price_source: opts.price_source, price_ref: opts.price_ref, price_inn: opts.inn,
-        } : d),
-      }));
+      // 용법을 채운 목록을 직접 만들어 그대로 재계산에 넘긴다 — 예전엔 setState 반영 전 ref 를 읽어
+      // 빈 용량으로 계산한 응답이 채운 용법을 덮어써 '용량 정보 없음·미산출' 로 남았다.
+      const base = ref.current.regimens[ri]?.oncoDrugs || [];
+      const merge = (d: OncoDrug): OncoDrug => ({
+        ...d, ...dose, uid: row.uid, ingredient: opts.display,
+        price_source: opts.price_source, price_ref: opts.price_ref, price_inn: opts.inn,
+      });
+      filled = base.some(d => d.uid === row.uid) ? base.map(d => d.uid === row.uid ? merge(d) : d) : [...base, merge(row)];
+      const next = filled;
+      setRegimens(p => p.map((r, i) => i !== ri ? r : { ...r, oncoDrugs: next }));
     } catch { /* 용법 미상 — 빈 행 유지(사용자 수동 입력) */ }
-    finally { setBusyCalc(false); recompute(ri); }
+    finally { setBusyCalc(false); recompute(ri, filled); }
   };
 
   const editRow = (ri: number, di: number, patch: Partial<OncoDrug>) =>

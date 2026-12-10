@@ -69,6 +69,46 @@ def has_amjilsim_token(text: str) -> bool:
     return any(t in (text or "") for t in AMJILSIM_TOKENS)
 
 
+# 2026-12-09(사용자 결정, 레이저티닙 오탐): 심의 맥락 표현 — 제목에 있거나, 약제명과 같은 문장에 있어야 후보
+_COMMITTEE_CONTEXT_RE = re.compile(r"암질심|암질환심의|중증\(?암\)?질환|상정|심의|급여\s*기준|재상정|급여\s*적정")
+_SENT_SPLIT_RE = re.compile(r"(?<=[.!?。…])\s+|\n+|[·;]\s*")
+
+
+def has_committee_context(title: str, snippet: str, brand: str) -> bool:
+    """약제가 '심의 대상'으로 거명됐는지 — 일반 칼럼에서 스치듯 언급된 약은 제외.
+    ① 기사 제목에 암질심/상정/심의/급여기준 표현이 있으면 통과
+    ② 아니면 발췌(snippet)에서 약제명이 들어간 문장에 같은 표현이 있어야 통과."""
+    if _COMMITTEE_CONTEXT_RE.search(title or ""):
+        return True
+    core = brand_core(brand)
+    for sent in _SENT_SPLIT_RE.split(snippet or ""):
+        flat = sent.lower().replace(" ", "")
+        if (brand and brand in sent) or (core and core in flat):
+            if _COMMITTEE_CONTEXT_RE.search(sent):
+                return True
+    return False
+
+
+def is_ingredient_name(core: str, ingredient: str | None, permit: dict | None) -> bool:
+    """추출 이름이 브랜드가 아니라 성분명인지(예: '레이저티닙' ← 렉라자).
+    MFDS 제품명 핵심이 추출 이름과 다르고 성분(한글) 쪽에 그 이름이 있으면 성분명으로 본다."""
+    if not core:
+        return False
+    permit = permit or {}
+    ingr_texts = [ingredient or "", permit.get("main_ingr") or "", permit.get("ingr_name") or ""]
+    in_ingr = any(core in (t or "").lower().replace(" ", "") for t in ingr_texts)
+    item = permit.get("item_name") or ""
+    if item:
+        item_core = brand_core(item)
+        if item_core and core not in item_core and in_ingr:
+            return True
+        # 제품명 괄호 안(성분 표기)에만 있는 경우
+        paren = " ".join(re.findall(r"\((.*?)\)", item)).lower().replace(" ", "")
+        if core in paren and core not in item_core:
+            return True
+    return False
+
+
 def ensure_origin_columns(conn: sqlite3.Connection) -> None:
     """amjilsim_drugs.origin / origin_evidence 멱등 보강 (없는 DB 는 스킵)."""
     cols = {r[1] for r in conn.execute("PRAGMA table_info(amjilsim_drugs)")}
@@ -87,7 +127,7 @@ _SYSTEM_PROMPT = """너는 한국 의약품 급여 뉴스에서 '중증(암)질�
 규칙:
 - 기사에 실제로 쓰인 표기 그대로(brand_kr). 성분명만 있고 브랜드가 없으면 성분명을 brand_kr 로 쓰지 말고 건너뛴다.
 - 회사명·질환명·제도명·일반명사(면역항암제, 신약 등)는 제외.
-- 암질심과 무관하게 스치듯 언급된 약(해외 허가, 실적 등)은 제외.
+- 암질심과 무관하게 스치듯 언급된 약(해외 허가, 실적, 제도 개선 칼럼의 예시 등)은 제외.
 - 모르면 빼라. 추측 금지.
 JSON 만 출력: {"items":[{"index":<기사 인덱스>,"brand_kr":"...","ingredient":"성분(있으면)","manufacturer":"회사(있으면)","indication":"적응증(있으면)","quote":"근거가 된 원문 구절"}]}"""
 
@@ -190,6 +230,9 @@ def discover_candidates(
         if brand not in surface and core not in surface.lower().replace(" ", ""):
             stats["skipped"].append({"brand_kr": brand, "reason": "기사 표면에 없음(추출 오류)"})
             continue
+        if not has_committee_context(art.title, art.snippet or "", brand):
+            stats["skipped"].append({"brand_kr": brand, "reason": "심의 맥락 없음(제목·해당 문장에 상정/심의 표현 없음)"})
+            continue
         g = groups.setdefault(core, {"brand_kr": brand, "ingredient": None, "manufacturer": None,
                                      "indication": None, "articles": []})
         for k in ("ingredient", "manufacturer", "indication"):
@@ -228,6 +271,9 @@ def discover_candidates(
             except Exception as e:
                 permit = {"source": "error", "error": str(e)}
             verified = _permit_ok(permit)
+            if is_ingredient_name(core, g["ingredient"], permit if verified else None):
+                stats["skipped"].append({"brand_kr": brand, "reason": "성분명(브랜드 아님) — 후보 이름으로 쓰지 않음"})
+                continue
             if not verified and len(outlets) < MIN_OUTLETS_UNVERIFIED:
                 stats["skipped"].append({"brand_kr": brand, "reason": f"MFDS 미확인({permit.get('source')}) + 매체 {len(outlets)}곳"})
                 continue

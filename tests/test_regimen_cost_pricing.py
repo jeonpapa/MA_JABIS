@@ -282,5 +282,57 @@ class ServerPricingFallbackTest(unittest.TestCase):
         self.assertEqual(pm["reason"], "해당 기준일 국내 상한금액 없음")
 
 
+# ── 2026-12-10 사용자 요청 '레지멘 코스트 기능 점검' 회귀 ──────────────────────────────
+
+class _FakeGenericDb(_FakePriceDb):
+    latest = {
+        "641901682": {"insurance_code": "641901682", "product_name_kr": "젬자주1그램(젬시타빈염산염)_(1.14g/1병)",
+                      "ingredient": "gemcitabine hydrochloride (as gemcitabine   1g(38mg/mL))", "dosage_strength": "1",
+                      "max_price": 115697},
+        "644902321": {"insurance_code": "644902321", "product_name_kr": "중외5-에프유주(플루오로우라실)_(1g/20mL)",
+                      "ingredient": "5-fluorouracil   1g(50mg/mL)", "dosage_strength": "20", "max_price": 4383},
+    }
+
+    def get_price_at_date(self, code, as_of):
+        v = self.latest.get(code)
+        return {**v, "apply_date": "2026.07.01", "ingredient": "", "dosage_strength": v["dosage_strength"]} if v else None
+
+
+class RegimenCostAuditTest(unittest.TestCase):
+    def test_as_salt_content_parsed(self):
+        """'(as gemcitabine 1g(38mg/mL))' — 바깥 괄호째 지워 함량 해석 실패하던 문제."""
+        ns = _load_server_pricing(_FakeGenericDb(), wap_configured=False)
+        self.assertEqual(ns["_total_content_mg"]("gemcitabine hydrochloride (as gemcitabine   1g(38mg/mL))"), 1000.0)
+        pm = ns["_onco_unit_price"]("Gemcitabine", "domestic", "2026-12-10", "2026.12.10")
+        self.assertTrue(pm["available"])
+        self.assertEqual(pm["content_mg"], 1000.0)
+
+    def test_fluorouracil_alias(self):
+        self.assertEqual(rx.price_lookup_keys("Fluorouracil(CI)")[0], "5-fluorouracil")
+        self.assertEqual(rx.price_lookup_keys("Prednisone")[0], "prednisolone")
+        ns = _load_server_pricing(_FakeGenericDb(), wap_configured=False)
+        self.assertTrue(ns["_onco_unit_price"]("Fluorouracil(bolus)", "domestic", "2026-12-10", "2026.12.10")["available"])
+
+    def test_yearly_capped_by_total_cycles(self):
+        pm = {"available": True, "unit_price": 1000, "content_mg": 100, "price_per_mg": 10}
+        limited = rx.compute_drug_cost({"dose_value": 100, "unit": "mg", "cycle_total_mg": 100.0, "cycle_days": 21,
+                                        "total_cycles": 4}, pm)["cost"]
+        self.assertEqual(limited["yearly"], 4000)            # 4주기만 (이전: 365/21 주기 = 17,381)
+        self.assertEqual(limited["monthly"], round(1000 * 30 / 21))
+        self.assertEqual(limited["daily"], round(1000 / 21))
+        open_ended = rx.compute_drug_cost({"dose_value": 100, "unit": "mg", "cycle_total_mg": 100.0, "cycle_days": 21}, pm)["cost"]
+        self.assertEqual(open_ended["yearly"], round(1000 * 365 / 21))
+
+
+class SeedKeytrudaComboTest(unittest.TestCase):
+    def test_keytruda_chemo_regimens_have_partner_drugs(self):
+        import json
+        regs = {r["ref"]: r for r in json.loads((ROOT / "seed" / "onco_regimen" / "onco_regimens.json").read_text())["regimens"]}
+        for ref in (117, 120, 142, 143):
+            ings = [d["ingredient"] for d in regs[ref]["drugs"]]
+            self.assertIn("Pembrolizumab", ings)
+            self.assertGreater(len(ings), 1 if ref != 120 else 3, f"ref {ref}: {ings}")
+
+
 if __name__ == "__main__":
     unittest.main()
